@@ -1096,6 +1096,18 @@ const XF_ALIAS={gabevilardi:'gabrielvilardi',matthewboldy:'mattboldy',jacobmiddl
 function applyXF(teams){ const byName={}; for(const t of teams) for(const p of t.players){ (byName[normName(p.name)]=byName[normName(p.name)]||[]).push(p); p.xf=[]; }
   for(const k in XF_RAW){ const goalieXF=XF_DEF[k].c==='Goalie'; for(const nm of XF_RAW[k].split('|')){ let n=normName(nm); n=XF_ALIAS[n]||n; const c=(byName[n]||[]).filter(p=>goalieXF?p.pos==='G':p.pos!=='G'); if(!c.length) continue; c.sort((a,b)=>b.ov-a.ov); if(!c[0].xf.includes(k)) c[0].xf.push(k); } } }
 const XFW={onet:1,quick:1,rocket:1,backhand:1,tipper:1,pressure:1,bigrig:1,ankle:1,tape:1,sendit:1,wheels:1,elite:1,unstop:1,nocontest:1,quickdraw:0.5};
+// ---- earning X-Factors in franchise mode: a new one the first time a player's overall reaches 85, 90 and 95 ----
+const XF_GAIN=[85,90,95], XF_MAX=4;
+function xfFit(p,k){ const r=p.r, D=p.pos==='D', F=!D, C=p.pos==='C';
+  const f={wheels:r.sk, elite:r.sk-1, secondwind:(r.sk+r.df)/2-2, ankle:F?(r.ps+r.sk)/2:-99, nocontest:(r.ps+r.sk)/2-1, bigrig:F?(r.ph+r.sh)/2:-99, unstop:r.ph-1,
+    tape:r.ps, sendit:r.ps+(D?3:-2), quickdraw:C?r.ps:-99, quick:F?r.sh:-99, onet:r.sh-1, rocket:D?r.sh+4:r.sh-6, backhand:F?(r.sh+r.ps)/2-1:-99, tipper:F?(r.sh+r.ph)/2-2:-99, pressure:r.sh-3,
+    truculence:r.ph, sparkplug:(r.ph+r.sk)/2-1, stickemup:r.df+(D?2:0), warrior:(r.df+r.ph)/2-1, leader:(r.df+r.ps)/2-2+Math.min(4,(p.car&&p.car.seasons)||0)};
+  return f[k]; }
+function earnXF(p,before){ if(!p||!(p.ov>before)) return null; p.xf=p.xf||[]; const top=Math.max(before,p.pk||0); p.pk=Math.max(p.pk||0,p.ov);
+  if(!XF_GAIN.some(t=>top<t&&p.ov>=t)||p.xf.length>=XF_MAX) return null;
+  const G=p.pos==='G'; const opts=Object.keys(XF_DEF).filter(k=>(XF_DEF[k].c==='Goalie')===G&&!p.xf.includes(k));
+  if(!opts.length) return null; const sc=k=>(G?50:xfFit(p,k))+Math.random()*5; const k=opts.reduce((a,b)=>sc(b)>sc(a)?b:a);
+  p.xf.push(k); return k; }
 const hasX=(e,k)=>!!(e&&e.p&&e.p.xf&&e.p.xf.includes(k));
 function xfChips(p,small){ if(!p.xf||!p.xf.length) return ''; return `<span class="xfc${small?' sm':''}">${p.xf.map(k=>`<span title="${esc(XF_DEF[k].d)}">⚡${esc(XF_DEF[k].n)}</span>`).join('')}</span>`; }
 
@@ -1442,14 +1454,15 @@ function record(gi,res,count=true,key='st'){ const g=gi>=0?L.sched[gi]:null; if(
 
 // ---- user rewards ----
 function userAfter(res,uHome,played,playoff){ const us=uHome?res.hs:res.as, them=uHome?res.as:res.hs, win=us>them;
-  const tr=1+(L.fac.train-1)*0.25; const ups=[]; const T=L.teams[L.user];
+  const tr=1+(L.fac.train-1)*0.25; const ups=[], xfs=[]; const T=L.teams[L.user];
   const dressed=[...T.lines.F,...T.lines.D,T.lines.G[0]].filter(Boolean);
   for(const id of dressed){ const p=PL(id); const s=res.stats[id]||{}; let xp=(played?8:5)+(s.g||0)*20+(s.a||0)*12+(win?6:0)+(p.pos==='G'?(win?14:0)+(s.sv||0)*0.4-(s.ga||0)*2:0); xp*=tr*(p.prospect?1.8:1);
-    p.xp+=Math.max(2,xp); while(p.xp>=xpNeed(p)){ p.xp-=xpNeed(p); p.lvl++; improve(p); ups.push(p); } }
+    p.xp+=Math.max(2,xp); while(p.xp>=xpNeed(p)){ p.xp-=xpNeed(p); p.lvl++; const b=p.ov; improve(p); ups.push(p); const k=earnXF(p,b); if(k) xfs.push([p,k]); } }
   let cc=0; if(win){ cc+=(played?2:1)+(L.fans>=70?1:0)+Math.floor((L.fac.arena-1)/2); if(them===0&&played) cc+=1; if(playoff) cc+=1; }
   L.cc+=cc; L.fans=clamp(L.fans+(win?3+L.fac.arena*0.6:-3)+(us>=5?1:0),0,100); L.morale=clamp(L.morale+(win?5:-5),5,100);
   for(const p of ups) news(`${p.name} reached level ${p.lvl}. Ratings up.`);
-  return {cc,ups,win,us,them}; }
+  for(const [p,k] of xfs) news(`⚡ ${p.name} earned the ${XF_DEF[k].n} X-Factor.`);
+  return {cc,ups,xfs,win,us,them}; }
 const xpNeed=p=>100+60*p.lvl;
 function improve(p){ const r=p.r; if(p.pos==='G'){ if(r.gk<99&&(p.ov<p.pot||Math.random()<0.5)) r.gk++; if(p.ov<p.pot&&r.gk<99&&Math.random()<0.5) r.gk++; }
   else { const keys=p.pos==='D'?['df','ps','sk','ph','sh']:['sh','sk','ps','ph','df']; const n=p.ov<p.pot?3:(Math.random()<0.5?1:0); for(let i=0;i<n;i++){ const k=pickW(keys,k=>keys.indexOf(k)<3?3:1); if(r[k]<99) r[k]++; } }
@@ -1494,7 +1507,8 @@ function startOffseason(){ const S=sortSt(standings()); const u=L.user; const pl
   L.history.unshift({season:label(),rec:`${me.w}-${me.l}-${me.otl}`,pts:me.pts,place,champ:L.teams[L.po.champ].abbr,won:L.po.champ===u,round:L.po.champ===u?'Champion':L.po.elim?'—':'—'});
   // progression
   for(const id in L.players){ const p=L.players[id]; if(p.retired) continue; let d; if(p.prospect){ d=Math.round(rr(1,4)); p.prospect--; if(!p.prospect) delete p.prospect; } else d=Math.round(rr(-1.6,1.2)); if(p.ov+d>p.pot&&d>0) d=Math.max(0,p.pot-p.ov);
-    if(d){ const r=p.r; if(p.pos==='G') r.gk=clamp(r.gk+d,40,99); else for(const k of ['sk','sh','ps','df','ph']) r[k]=clamp(r[k]+d,35,99); reOv(p); }
+    if(d){ const r=p.r, b=p.ov, up=(v,lo)=>d>0?Math.max(v,Math.min(99,v+d)):Math.max(lo,v+d); if(p.pos==='G') r.gk=up(r.gk,40); else for(const k of ['sk','sh','ps','df','ph']) r[k]=up(r[k],35); reOv(p);
+      const k=earnXF(p,b); if(k&&p.team===u) news(`⚡ ${p.name} earned the ${XF_DEF[k].n} X-Factor after a big offseason.`); }
     p.car.seasons++; p.st=newSt(); p.pst=newSt(); }
   // contracts
   const exp=[]; for(const id in L.players){ const p=L.players[id]; if(p.team<0) continue; p.yrs--; if(p.yrs<=0){ if(p.team===u) exp.push(p.id); else { p.yrs=1+Math.floor(Math.random()*3); p.sal=salaryOf(p.ov); } } }
@@ -1566,7 +1580,7 @@ const UI={ tab:'home', sel:null, trade:{team:null,give:[],get:[]},
   howto(){ Game.st&&Game.st.demo||this.demo(); show(`<div class="wrap col"><div class="row"><h2>How to play</h2><span class="spacer"></span><button class="btn" data-a="title">Back</button></div>
     <div class="row"><button class="btn amber" data-a="xfscreen">See all X-Factors</button></div><div class="grid2"><div class="panel col"><h3>Controls</h3>${ctlHTML()}<h3>Rink IQ</h3><p style="margin:0">Retro Rink’s gameplay brain. Teammates without the puck look for open ice away from defenders and passing lanes. Defenders keep a gap on rushes instead of charging, and forwards hustle back on defense. Hold skill skate for sharper edges. The game reads the offensive zone and marks one-timer chances with a green 1T tag. Snow sprays off sharp turns and stops. Turn it off in Settings to play with the classic AI.</p><h3>Penalties</h3><p style="margin:0">Poke checks from behind can draw tripping, hooking or slashing calls. Hitting someone without the puck is interference, and big hits from behind near the boards are boarding. If the other team has the puck, the call is delayed until your side touches it. A penalty sends the player off for 2:00 and the other team gets a power play. A power-play goal ends the penalty early. Turn penalties off in Settings.</p></div><div class="panel col"><h3>Franchise</h3>
     <p>Pick any team and run it like Retro Bowl. Play each game on the ice or sim it. Wins earn <b class="amber">coaching credits (CC)</b>. Spend them on free agents, re-signing stars, and three facilities:</p>
-    <ul><li><b>Training</b> speeds up player XP. Players level up and their ratings climb.</li><li><b>Arena</b> grows fan support and the CC you earn per win.</li><li><b>Scouting</b> brings better prospects to your draft.</li></ul><p>Wins you play on the ice pay double the credits of simmed wins.</p>
+    <ul><li><b>Training</b> speeds up player XP. Players level up and their ratings climb.</li><li><b>X-Factors</b>: a player earns a new one the first time his overall reaches 85, 90 and 95.</li><li><b>Arena</b> grows fan support and the CC you earn per win.</li><li><b>Scouting</b> brings better prospects to your draft.</li></ul><p>Wins you play on the ice pay double the credits of simmed wins.</p>
     <p><b>Morale</b> rises with wins and nudges every rating in game. <b>Fans</b> above 70 add a credit to each win. Trades cost a little morale and close at 75% of the season. Stay under the <b>${money(CAP)}</b> cap, or turn the cap off when you start a franchise (or any time from Free agents).</p>
     <p>After the regular season, the top eight in each conference make the playoffs. Then the offseason: re-sign expiring contracts, draft prospects, sign free agents, and go again.</p>
     <p class="muted">Ratings are game estimates built from 2025–26 stats. Salaries, contract lengths, potentials and prospects are game values.</p></div></div></div>`,'over'); },
@@ -1692,7 +1706,7 @@ const UI={ tab:'home', sel:null, trade:{team:null,give:[],get:[]},
   t_xf(){ return this.xfHTML(L.user); },
   xfHTML(ut){ const all=L?Object.values(L.players).filter(p=>p.team>=0):BASE.flatMap((t,i)=>t.players.map(p=>({...p,team:i})));
     const tm=p=>L?L.teams[p.team].abbr:BASE[p.team].abbr; const cats=[...new Set(Object.values(XF_DEF).map(d=>d.c))];
-    return `<div class="col"><div class="panel col"><h3>X-Factors</h3><p class="muted" style="max-width:70ch">Abilities that make certain players play better. ${ut!=null?'Your players are highlighted.':''} In game, a ⚡ by a name means that player has one, and a flash shows when it kicks in.</p></div>
+    return `<div class="col"><div class="panel col"><h3>X-Factors</h3><p class="muted" style="max-width:70ch">Abilities that make certain players play better. In a franchise, a player earns a new one the first time his overall reaches 85, 90 and 95 (up to four). ${ut!=null?'Your players are highlighted.':''} In game, a ⚡ by a name means that player has one, and a flash shows when it kicks in.</p></div>
       <div class="fac" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">${cats.map(c=>Object.entries(XF_DEF).filter(([,d])=>d.c===c).map(([k,d])=>{ const ps=all.filter(p=>p.xf&&p.xf.includes(k)).sort((a,b)=>b.ov-a.ov);
         return `<div class="panel col" style="gap:8px"><span class="lbl">${c}</span><h2 style="font-size:18px">⚡ ${esc(d.n)}</h2><p style="margin:0">${esc(d.d)}</p><div style="font-size:14px">${ps.map(p=>`<span class="${ut!=null&&p.team===ut?'amber':'muted'}">${esc(p.name)} <small>${tm(p)}</small></span>`).join(' · ')||'<span class="muted">Nobody right now</span>'}</div></div>`; }).join('')).join('')}</div></div>`; },
   xfScreen(){ Game.st&&Game.st.demo||this.demo(); show(`<div class="wrap col"><div class="row"><h2>X-Factors</h2><span class="spacer"></span><button class="btn" data-a="howto">Back</button></div>${this.xfHTML(null)}</div>`,'solid'); },
@@ -1712,6 +1726,7 @@ const UI={ tab:'home', sel:null, trade:{team:null,give:[],get:[]},
   post(out,res,ctx){ const u=L.user; const T=L.teams[u], O=L.teams[ctx.opp];
     show(`<div class="wrap col"><div class="panel col"><span class="lbl">${out.win?'Win':'Loss'}${res&&res.so?' · shootout':res&&res.ot?' · overtime':''}</span><div class="vs">${tchip(u,1)}<span class="disp" style="font-size:44px">${out.us}–${out.them}</span>${tchip(ctx.opp,1)}</div>
       <div class="row"><div class="chip"><span class="lbl">Credits earned</span><b class="amber">+${out.cc} CC</b></div><div class="chip"><span class="lbl">Fans</span><b>${Math.round(L.fans)}</b></div><div class="chip"><span class="lbl">Morale</span><b>${Math.round(L.morale)}</b></div></div>
+      ${out.xfs&&out.xfs.length?`<div><h3>New X-Factors</h3><ul class="news" style="margin-top:8px">${out.xfs.map(([p,k])=>`<li><span class="amber">⚡</span> ${esc(p.name)} earned <b>${esc(XF_DEF[k].n)}</b>: ${esc(XF_DEF[k].d)}</li>`).join('')}</ul></div>`:''}
       ${out.ups.length?`<div><h3>Level ups</h3><ul class="news" style="margin-top:8px">${out.ups.map(p=>`<li>${esc(p.name)} → level ${p.lvl}, now ${p.ov} OVR</li>`).join('')}</ul></div>`:''}
       <div class="row"><button class="btn red big" data-a="tab" data-v="home">Continue</button></div></div></div>`,'solid'); },
   act(a,v,el){ const s=Settings.get();
