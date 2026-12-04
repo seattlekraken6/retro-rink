@@ -250,10 +250,24 @@ function hexc(h,a=1){ if(Array.isArray(h)) return h; h=h.replace('#',''); return
 function shade(c,f){ return [Math.min(1,c[0]*f),Math.min(1,c[1]*f),Math.min(1,c[2]*f),c[3]]; }
 function lum(c){ c=hexc(c); return 0.2126*c[0]+0.7152*c[1]+0.0722*c[2]; }
 
+// the six faces of the unit cube as [a,b,c,d,normal]
+const CUBE_Q=[[[.5,-.5,-.5],[.5,.5,-.5],[.5,.5,.5],[.5,-.5,.5],[1,0,0]],[[-.5,-.5,-.5],[-.5,-.5,.5],[-.5,.5,.5],[-.5,.5,-.5],[-1,0,0]],
+  [[-.5,.5,-.5],[-.5,.5,.5],[.5,.5,.5],[.5,.5,-.5],[0,1,0]],[[-.5,-.5,-.5],[.5,-.5,-.5],[.5,-.5,.5],[-.5,-.5,.5],[0,-1,0]],
+  [[-.5,-.5,.5],[.5,-.5,.5],[.5,.5,.5],[-.5,.5,.5],[0,0,1]],[[-.5,-.5,-.5],[-.5,.5,-.5],[.5,.5,-.5],[.5,-.5,-.5],[0,0,-1]]];
 class MB { // mesh builder: pos3 nor3 col4 uv2
   constructor(){ this.d=[]; }
   v(p,n,c,u){ this.d.push(p[0],p[1],p[2],n[0],n[1],n[2],c[0],c[1],c[2],c[3],u[0],u[1]); }
   quad(a,b,c,d,n,col,uv){ uv=uv||[[0,0],[1,0],[1,1],[0,1]]; const P=[a,b,c,a,c,d],U=[uv[0],uv[1],uv[2],uv[0],uv[2],uv[3]]; for(let i=0;i<6;i++) this.v(P[i],n,col,U[i]); }
+  // a unit cube built from subdivided faces and pulled in at the edges: r=0 is a box, r=0.5 an ellipsoid.
+  // quads: [[a,b,c,d,uv],...] in cube space (-0.5..0.5); smooth normals give round shading.
+  rounded(quads,r,col,lo){ const e=0.5-r, ts=[...new Set((lo?[-.5,-.5+r,.5-r,.5]:[-.5,-.5+r*.4,-.5+r,.5-r,.5-r*.4,.5]).map(v=>+v.toFixed(4)))].sort((a,b)=>a-b);
+    const lerp3=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t], lerp2=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+    const P=(q,u,v)=>{ const top=lerp3(q[0],q[1],u), bot=lerp3(q[3],q[2],u); const p=lerp3(top,bot,v); const uv=q[4]?lerp2(lerp2(q[4][0],q[4][1],u),lerp2(q[4][3],q[4][2],u),v):[u,v];
+      const c=p.map(x=>Math.max(-e,Math.min(e,x))), d=[p[0]-c[0],p[1]-c[1],p[2]-c[2]], l=Math.hypot(...d);
+      let n, o; if(l>1e-6){ n=d.map(x=>x/l); o=[c[0]+n[0]*r,c[1]+n[1]*r,c[2]+n[2]*r]; } else { o=p; n=q[5]; } return {o,n,uv}; };
+    for(const q of quads){ const g=ts.map(t=>t+.5); // grid positions 0..1 along each edge, denser near the corners
+      for(let i=0;i<g.length-1;i++) for(let j=0;j<g.length-1;j++){ const A=P(q,g[i],g[j]),B=P(q,g[i+1],g[j]),C=P(q,g[i+1],g[j+1]),D=P(q,g[i],g[j+1]);
+        for(const V of [A,B,C,A,C,D]) this.v(V.o,V.n,col,V.uv); } } }
   box(cx,cy,cz,sx,sy,sz,col){ const x0=cx-sx/2,x1=cx+sx/2,y0=cy-sy/2,y1=cy+sy/2,z0=cz-sz/2,z1=cz+sz/2;
     this.quad([x1,y0,z0],[x1,y1,z0],[x1,y1,z1],[x1,y0,z1],[1,0,0],col);
     this.quad([x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0],[-1,0,0],col);
@@ -266,25 +280,33 @@ class MB { // mesh builder: pos3 nor3 col4 uv2
 const GL = {
   gl:null, prog:null, L:{}, white:null, cube:null, quadM:null, W:1, H:1,
   init(cv){
-    const gl = cv.getContext('webgl',{antialias:false,alpha:false,preserveDrawingBuffer:false,powerPreference:'high-performance'});
+    const gl = cv.getContext('webgl',{antialias:true,alpha:false,preserveDrawingBuffer:false,powerPreference:'high-performance'});
     if(!gl) return false; this.gl=gl;
     const vs=`attribute vec3 aP;attribute vec3 aN;attribute vec4 aC;attribute vec2 aU;
 uniform mat4 uVP;uniform mat4 uM;uniform vec4 uT;uniform vec3 uL;uniform float uLit;
-varying vec4 vC;varying vec2 vU;varying float vL;varying float vD;
-void main(){vec4 w=uM*vec4(aP,1.0);gl_Position=uVP*w;vec3 n=normalize((uM*vec4(aN,0.0)).xyz);
+varying vec4 vC;varying vec2 vU;varying float vL;varying float vD;varying vec3 vN;varying vec3 vW;varying float vLit;
+void main(){vec4 w=uM*vec4(aP,1.0);gl_Position=uVP*w;vec3 n=normalize((uM*vec4(aN,0.0)).xyz);vN=n;vW=w.xyz;vLit=uLit;
 vL=mix(1.0,0.58+0.47*max(dot(n,uL),0.0),uLit);vC=aC*uT;vU=aU;vD=gl_Position.w;}`;
-    const fs=`precision mediump float;uniform sampler2D uX;uniform vec3 uFog;uniform vec3 uAmb;uniform float uFogK;varying vec4 vC;varying vec2 vU;varying float vL;varying float vD;
-void main(){vec4 c=vC*texture2D(uX,vU);if(c.a<0.02)discard;vec3 col=c.rgb*vL*uAmb;float f=clamp((vD-120.0)/260.0,0.0,0.55)*uFogK;col=mix(col,uFog,f);gl_FragColor=vec4(col,c.a);}`;
+    // people (uSp=1) get per-pixel light: soft diffuse, a sky/ice fill from below, glossy highlights and a rim light
+    const fs=`precision mediump float;uniform sampler2D uX;uniform vec3 uFog;uniform vec3 uAmb;uniform float uFogK;uniform float uSp;uniform vec3 uEye;const vec3 LD=vec3(0.2932,0.8377,0.4607);
+varying vec4 vC;varying vec2 vU;varying float vL;varying float vD;varying vec3 vN;varying vec3 vW;varying float vLit;
+void main(){vec4 c=vC*texture2D(uX,vU);if(c.a<0.02)discard;float lv=vL;vec3 hi=vec3(0.0);
+if(uSp>0.5&&vLit>0.5){vec3 n=normalize(vN);vec3 v=normalize(uEye-vW);float d=max(dot(n,LD),0.0);
+lv=0.36+0.5*d+0.16*(0.5+0.5*n.y)+0.1*max(-n.y,0.0);vec3 h=normalize(LD+v);
+hi=vec3(1.0)*pow(max(dot(n,h),0.0),28.0)*0.32+vec3(0.75,0.85,1.0)*pow(1.0-max(dot(n,v),0.0),3.0)*0.18;}
+vec3 col=(c.rgb*lv+hi)*uAmb;float f=clamp((vD-120.0)/260.0,0.0,0.55)*uFogK;col=mix(col,uFog,f);gl_FragColor=vec4(col,c.a);}`;
     const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(o));return o;};
     const p=gl.createProgram(); gl.attachShader(p,sh(gl.VERTEX_SHADER,vs)); gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs)); gl.linkProgram(p);
     if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     this.prog=p; gl.useProgram(p);
     for(const a of ['aP','aN','aC','aU']) this.L[a]=gl.getAttribLocation(p,a);
-    for(const u of ['uVP','uM','uT','uL','uLit','uX','uFog','uAmb','uFogK']) this.L[u]=gl.getUniformLocation(p,u);
+    for(const u of ['uVP','uM','uT','uL','uLit','uX','uFog','uAmb','uFogK','uSp','uEye']) this.L[u]=gl.getUniformLocation(p,u);
     const l=[0.35,1,0.55],ll=Math.hypot(...l); gl.uniform3f(this.L.uL,l[0]/ll,l[1]/ll,l[2]/ll);
-    gl.uniform1i(this.L.uX,0);
+    gl.uniform1i(this.L.uX,0); gl.uniform1f(this.L.uSp,0);
     this.white=this.tex(Object.assign(document.createElement('canvas'),{width:1,height:1}),false,ctx=>{ctx.fillStyle='#fff';ctx.fillRect(0,0,1,1);});
     const b=new MB(); b.box(0,0,0,1,1,1,[1,1,1,1]); this.cube=this.mesh(b);
+    // rounded shapes for the players: soft (rounded box), pill (limbs, pads) and ball (helmets, heads)
+    const cq=CUBE_Q.map(q=>[...q.slice(0,4),null,q[4]]); this.lo={}; for(const [k,r] of [['soft',0.2],['pill',0.38],['ball',0.5]]){ const m=new MB(); m.rounded(cq,r,[1,1,1,1]); this[k]=this.mesh(m); const l=new MB(); l.rounded(cq,r,[1,1,1,1],true); this.lo[k]=this.mesh(l); this.lo[k].hi=this[k]; this[k].k=k; }
     const q=new MB(); q.quad([-.5,0,-.5],[-.5,0,.5],[.5,0,.5],[.5,0,-.5],[0,1,0],[1,1,1,1],[[0,0],[0,1],[1,1],[1,0]]); this.quadM=this.mesh(q);
     gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
     gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
@@ -509,7 +531,7 @@ const Game = {
     Rink.build(home,away,{outdoor:!!o.outdoor,team0:o.teams[0],team1:o.teams[1]});
     const D=DIFF[o.diff||'pro'];
     const st={ o, demo:!!o.demo, D, T:o.teams, home:o.home, userTeam:o.user, sk:[], gl:[], score:[0,0], sog:[0,0], hits:[0,0], fow:[0,0], ps:[[0,0,0,0],[0,0,0,0]],
-      period:1, clock:1200, clockRate:1200/((o.periodLen||3)*60), state:'faceoff', t:0, time:0, evt:1, touch:[], stats:{}, energy:{}, lines:[{f:0,d:0,fs:0,ds:0,fi:0,di:0},{f:0,d:0,fs:0,ds:0,fi:0,di:0}],
+      period:1, clock:1200, clockRate:1200/((o.periodLen||3)*60)/(o.demo?1:(Settings.get().pace||1)), pace:o.demo?1:(Settings.get().pace||1), state:'faceoff', t:0, time:0, evt:1, touch:[], stats:{}, energy:{}, lines:[{f:0,d:0,fs:0,ds:0,fi:0,di:0},{f:0,d:0,fs:0,ds:0,fi:0,di:0}],
       outdoor:!!o.outdoor, snow:null, snowM:null, puck:{x:0,y:0,z:0,vx:0,vy:0,vz:0,owner:null,passTo:null,shot:null,noPick:null,noPickT:0,last:null,idle:0,passer:null}, cam:{x:0,z:0,zm:1}, pen:[[],[]], parts:[], iq:o.iq!==false, rec:[], recT:0, replay:null, majors:[], fights:0, fightCd:0, fightsOn:o.fights!==false, pend:null, to:[1,1], toReq:[false,false], pulled:[false,false], retPend:[false,false], ppG:[0,0], ppO:[0,0], pims:[0,0], flash:[], pens:o.penalties!==false, msg:null, goals:[], paused:false, mor:[1,1], stars:null };
     st.mor=o.teams.map(t=>1+((t.morale??50)-50)*0.0012);
     for(let t=0;t<2;t++){ const team=o.teams[t];
@@ -616,7 +638,7 @@ const Game = {
 
   // ---------- frame ----------
   frame(ts){ const st=this.st; if(!st) return; let dt=(ts-this.last)/1000; this.last=ts; if(dt>0.1) dt=0.1;
-    if(!st.paused && st.state!=='inter' && st.state!=='final'){ this.acc+=dt; const STEP=1/120; let n=0; while(this.acc>=STEP && n<14){ this.update(STEP); this.acc-=STEP; n++; } if(n>=14) this.acc=0; }
+    if(!st.paused && st.state!=='inter' && st.state!=='final'){ this.acc+=dt*(st.pace||1); const STEP=1/120; let n=0; while(this.acc>=STEP && n<14){ this.update(STEP); this.acc-=STEP; n++; } if(n>=14) this.acc=0; }
     for(const k in P) delete P[k];
     if(this.st) this.render(dt);
   },
@@ -1039,8 +1061,10 @@ const Game = {
 
   // ---------- render ----------
   render(dt){ const st=this.st, gl=GL.gl, cv=$('#cv'); if(!gl) return;
-    const scale=Settings.get().pixel||3; const W=Math.max(160,Math.floor(cv.clientWidth/scale)), H=Math.max(90,Math.floor(cv.clientHeight/scale));
-    if(cv.width!==W||cv.height!==H){ cv.width=W; cv.height=H; }
+    // 'hd' draws at the screen's real resolution (smooth); 2-4 are the old chunky pixel looks
+    const px=Settings.get().pixel, hd=px==='hd'||!px, scale=hd?1/Math.min(2,window.devicePixelRatio||1):px;
+    const W=Math.max(160,Math.floor(cv.clientWidth/scale)), H=Math.max(90,Math.floor(cv.clientHeight/scale));
+    if(cv.width!==W||cv.height!==H){ cv.width=W; cv.height=H; } const ir=hd?'auto':'pixelated'; if(cv.style.imageRendering!==ir) cv.style.imageRendering=ir;
     const pu=st.puck, cam=st.cam; let ge=st.state==='goal'&&st.t>0.6&&st.goalEnt&&!st.goalEnt.boxed?st.goalEnt:null; if(st.state==='fight'&&st.fight) ge={x:(st.fight.a.x+st.fight.b.x)/2,z:(st.fight.a.z+st.fight.b.z)/2};
     const close=Settings.get().cam==='close'; let tx=clamp(pu.x*0.88,-62,62), tz=clamp(pu.z*0.25,-6,6), tzm=close?0.6:1;
     if(ge){ tx=clamp(ge.x,-80,80); tz=clamp(ge.z*0.6,-20,10); tzm=0.36; }
@@ -1052,11 +1076,13 @@ const Game = {
       if(!R.cam||R.camLate!==late){ R.cam={e:[...want.e],t:[...want.t]}; R.camLate=late; } const s=1-Math.exp(-6*dt);
       for(let i=0;i<3;i++){ R.cam.e[i]=lerp(R.cam.e[i],want.e[i],s); R.cam.t[i]=lerp(R.cam.t[i],want.t[i],s*1.5); } eye=R.cam.e; tgt=R.cam.t; }
     const V=M4.look(eye,tgt,[0,1,0]); const Pm=M4.persp(30*Math.PI/180,asp,1,900); const VP=M4.mul(Pm,V); this.VP=VP;
-    GL.begin(VP,W,H); Rink.drawOpaque((st.state==='goal'||st.state==='replay')&&st.lastGoalTeam===st.home&&!st.demo); drawBenches(st);
+    GL.begin(VP,W,H); Rink.drawOpaque((st.state==='goal'||st.state==='replay')&&st.lastGoalTeam===st.home&&!st.demo);
+    gl.uniform3f(GL.L.uEye,eye[0],eye[1],eye[2]); gl.uniform1f(GL.L.uSp,1); drawBenches(st);
     for(let t=0;t<2;t++){ const look=st.T[t]._look; for(const e of st.on) if(e.team===t) drawSkater(e,look,st); if(!st.gl[t].out) drawGoalie(st.gl[t],look,st); }
-    if(!st.demo) for(const e of [...st.on,...st.gl.filter(g=>!g.out)]) drawXFMark(e,st.time); drawGloves(st); for(const q of st.parts){ const s=q.breath?0.25+(0.45-q.t)*1.2:0.32; GL.cubeAt(M4.mul(M4.T(q.x,q.y,q.z),M4.S(s,s,s)),[0.93,0.97,1,1]); }
+    gl.uniform1f(GL.L.uSp,0);
+    if(!st.demo) for(const e of [...st.on,...st.gl.filter(g=>!g.out)]) drawXFMark(e,st.time); drawGloves(st); for(const q of st.parts){ const s=q.breath?0.25+(0.45-q.t)*1.2:0.2; GL.draw(GL.lo.ball,M4.mul(M4.T(q.x,q.y,q.z),M4.S(s,s*0.7,s)),[0.93,0.97,1,1],GL.white,1); }
     // puck
-    GL.cubeAt(M4.mul(M4.T(pu.x,pu.y+0.17,pu.z),M4.S(1.0,0.34,1.0)),[0.04,0.04,0.05,1]);
+    GL.draw(GL.soft,M4.mul(M4.T(pu.x,pu.y+0.17,pu.z),M4.S(0.85,0.32,0.85)),[0.04,0.04,0.05,1],GL.white,1);
     // shadows & rings
     GL.blend(true);
     for(const e of [...st.on,...st.gl]) GL.draw(GL.quadM,M4.mul(M4.T(e.x,0.03,e.z),M4.S(3.4,1,3.4)),null,Rink.blob,0);
@@ -1232,11 +1258,14 @@ function paintPanel(g,x,y,w,h,kit,view,p,abbr){ const S=w/64;
 }
 const Jersey={ mesh:null, cache:new Map(),
   init(){ const b=new MB(), W=[1,1,1,1]; const x0=-.5,x1=.5,y0=-.5,y1=.5,z0=-.5,z1=.5; const t=1/3, P=[t*2+0.02,0.03], pl=[P,P,P,P];
-    b.quad([x1,y0,z0],[x1,y1,z0],[x1,y1,z1],[x1,y0,z1],[1,0,0],W,[[1,1],[1,0],[t*2,0],[t*2,1]]); // front (crest)
-    b.quad([x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0],[-1,0,0],W,[[0,1],[t,1],[t,0],[0,0]]); // back
-    b.quad([x0,y1,z0],[x0,y1,z1],[x1,y1,z1],[x1,y1,z0],[0,1,0],W,pl); b.quad([x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1],[0,-1,0],W,pl);
-    b.quad([x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1],[0,0,1],W,[[t,1],[t*2,1],[t*2,0],[t,0]]);
-    b.quad([x0,y0,z0],[x0,y1,z0],[x1,y1,z0],[x1,y0,z0],[0,0,-1],W,[[t*2,1],[t*2,0],[t,0],[t,1]]);
+    // same faces and texture layout as a box, but with rounded edges so the jersey hangs like cloth over pads
+    b.rounded([[[x1,y0,z0],[x1,y1,z0],[x1,y1,z1],[x1,y0,z1],[[1,1],[1,0],[t*2,0],[t*2,1]],[1,0,0]], // front (crest)
+      [[x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0],[[0,1],[t,1],[t,0],[0,0]],[-1,0,0]], // back
+      [[x0,y1,z0],[x0,y1,z1],[x1,y1,z1],[x1,y1,z0],pl,[0,1,0]],[[x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1],pl,[0,-1,0]],
+      [[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1],[[t,1],[t*2,1],[t*2,0],[t,0]],[0,0,1]],
+      [[x0,y0,z0],[x0,y1,z0],[x1,y1,z0],[x1,y0,z0],[[t*2,1],[t*2,0],[t,0],[t,1]],[0,0,-1]]],0.26,W);
+    // taper: broad over the shoulder pads, narrower at the waist, flaring a little at the hem
+    for(let i=0;i<b.d.length;i+=12){ const y=b.d[i+1]+0.5, w=y>0.25?0.86+0.14*(y-0.25)/0.75:0.86+0.06*(0.25-y)/0.25; b.d[i+2]*=w; b.d[i]*=0.92+0.08*y; }
     this.mesh=GL.mesh(b); },
   reset(){ for(const t of this.cache.values()) GL.gl.deleteTexture(t); this.cache.clear(); },
   tex(p,kit,abbr,key){ let t=this.cache.get(key); if(t) return t; const c=document.createElement('canvas'); c.width=192; c.height=64; const g=c.getContext('2d');
@@ -1258,8 +1287,10 @@ function jerseyPreview(kit,p,abbr){ const c=document.createElement('canvas'); c.
   return c.toDataURL(); }
 
 // ================= PLAYER MODELS =================
-const DARK=[0.08,0.09,0.11,1], STEEL=[0.82,0.86,0.9,1], VISOR=[0.55,0.72,0.86,1], FACE=[0.2,0.21,0.24,1], TAPE=[0.94,0.94,0.94,1], STICK=[0.12,0.12,0.14,1], STICK2=[0.86,0.86,0.88,1], XFC=[1,0.78,0.2,1];
-function bx(B,x,y,z,sx,sy,sz,c){ GL.cubeAt(M4.mul(B,M4.mul(M4.T(x,y,z),M4.S(sx,sy,sz))),c); }
+const DARK=[0.08,0.09,0.11,1], STEEL=[0.82,0.86,0.9,1], VISOR=[0.55,0.72,0.86,1], FACE=[0.2,0.21,0.24,1], TAPE=[0.94,0.94,0.94,1], STICK=[0.12,0.12,0.14,1], STICK2=[0.86,0.86,0.88,1], SKINS=[[0.93,0.76,0.64,1],[0.87,0.68,0.55,1],[0.76,0.57,0.43,1],[0.6,0.43,0.31,1],[0.42,0.29,0.2,1],[0.95,0.8,0.7,1]], skinOf=p=>SKINS[(p&&p.id?p.id*2654435761>>>0:0)%SKINS.length], NECK=[0.12,0.13,0.15,1], XFC=[1,0.78,0.2,1];
+// people are built from rounded pieces: m is GL.soft (default), GL.pill, GL.ball or GL.cube for sharp parts
+let BX_LO=false; // benches use the low-detail meshes
+function bx(B,x,y,z,sx,sy,sz,c,m){ m=m||GL.soft; if(BX_LO&&m.k) m=GL.lo[m.k]; GL.draw(m,M4.mul(B,M4.mul(M4.T(x,y,z),M4.S(sx,sy,sz))),c,GL.white,1); }
 const MM=(...m)=>m.reduce((a,b)=>M4.mul(a,b));
 function legH(phase,k,crouch,fight){ const sw=fight?0:(Math.sin(phase)*0.46-0.08)*k, a1=crouch*0.55+sw, knee=-(crouch*0.95+Math.max(0,Math.sin(phase+1.2))*0.55*k); return 0.25+1.0*Math.cos(a1)+1.25*Math.cos(a1+knee); }
 function legChain(B,s,phase,k,crouch,L,fight){ // returns nothing; draws thigh, shin+sock, skate
@@ -1268,15 +1299,16 @@ function legChain(B,s,phase,k,crouch,L,fight){ // returns nothing; draws thigh, 
   const sw=fight?0.05*s:(Math.sin(phase)*0.46-0.08)*k, out=fight?0.12:Math.max(0,-Math.cos(phase))*0.58*k+0.07;
   const a1=crouch*0.55+sw, knee=-(crouch*0.95+Math.max(0,Math.sin(phase+1.2))*0.55*k);
   const H=MM(B,M4.T(0,0,s*0.34),M4.RZ(a1),M4.RX(-s*out));
-  bx(H,0,-0.5,0,0.62,1.05,0.6,L.pants); bx(H,0.02,-0.25,s*0.31,0.5,0.14,0.04,L.trim);
+  bx(H,0,-0.5,0,0.66,1.1,0.62,L.pants,GL.pill); bx(H,0.02,-0.25,s*0.31,0.5,0.14,0.04,L.trim);
   const Kn=MM(H,M4.T(0,-1.0,0),M4.RZ(knee));
-  bx(Kn,0.05,-0.62,0,0.46,1.25,0.46,L.socks); bx(Kn,0.05,-0.32,0,0.48,0.13,0.48,L.trim); bx(Kn,0.05,-0.52,0,0.48,0.07,0.48,L.trim2); bx(Kn,0.05,-0.13,0,0.49,0.1,0.49,L.trim);
+  bx(Kn,0.06,-0.6,0,0.46,1.22,0.44,L.socks,GL.pill); bx(Kn,0.05,-0.32,0,0.48,0.13,0.48,L.trim); bx(Kn,0.05,-0.52,0,0.48,0.07,0.48,L.trim2); bx(Kn,0.05,-0.13,0,0.49,0.1,0.49,L.trim);
   const F=MM(Kn,M4.T(0,-1.25,0),M4.RZ(-(a1+knee)));
-  bx(F,0.12,-0.2,0,0.92,0.42,0.42,DARK); bx(F,0.5,-0.18,0,0.2,0.3,0.4,STEEL); bx(F,0.12,-0.46,0,1.08,0.08,0.07,STEEL);
+  bx(F,0.16,-0.2,0,0.86,0.34,0.36,DARK); bx(F,-0.1,0.02,0,0.44,0.56,0.38,DARK); bx(F,-0.33,0.06,0,0.1,0.42,0.3,[0.75,0.76,0.78,1]);
+  bx(F,0.14,-0.41,0,0.82,0.1,0.12,[0.9,0.91,0.93,1]); bx(F,0.14,-0.48,0,1.04,0.07,0.05,STEEL,GL.cube);
   return 0.25+1.0*Math.cos(a1)+1.25*Math.cos(a1+knee); }
 function arm(U,s,sw,elbow,L,glove){ const A=MM(U,M4.T(0.05,1.42,s*0.98),M4.RZ(sw),M4.RX(s*0.12));
-  bx(A,0,-0.42,0,0.46,0.9,0.46,L.jersey); bx(A,0,-0.7,0,0.48,0.1,0.48,L.trim); bx(A,0,-0.58,0,0.48,0.06,0.48,L.trim2);
-  const E=MM(A,M4.T(0,-0.85,0),M4.RZ(elbow)); bx(E,0,-0.32,0,0.44,0.7,0.44,L.jersey); if(glove!==false) bx(E,0,-0.78,0,0.52,0.42,0.52,L.glove);
+  bx(A,0,-0.42,0,0.48,0.95,0.48,L.jersey,GL.pill); bx(A,0,-0.7,0,0.48,0.1,0.48,L.trim); bx(A,0,-0.58,0,0.48,0.06,0.48,L.trim2);
+  const E=MM(A,M4.T(0,-0.85,0),M4.RZ(elbow)); bx(E,0,-0.3,0,0.42,0.7,0.42,L.jersey,GL.pill); if(glove!==false){ bx(E,0,-0.68,0,0.5,0.3,0.5,L.glove); bx(E,0.03,-0.88,0,0.44,0.3,0.42,L.glove,GL.pill); }
   return E; }
 function drawSkater(e,L,st){ const sp=Math.hypot(e.vx,e.vz), F=e.fightPose;
   let B=MM(M4.T(e.x,0,e.z),M4.RY(e.ang),M4.S(1.1,1.1,1.1));
@@ -1289,14 +1321,17 @@ function drawSkater(e,L,st){ const sp=Math.hypot(e.vx,e.vz), F=e.fightPose;
   const HB=M4.mul(B,M4.T(0,hip,F?0:Math.cos(ph)*0.16*k));
   legChain(HB,1,ph,k,crouch,L,F); legChain(HB,-1,ph+Math.PI,k,crouch,L,F);
   // breezers
-  bx(HB,0,0.15,0,0.95,0.55,1.32,L.pants); bx(HB,0,0.15,0.67,0.6,0.5,0.03,L.trim); bx(HB,0,0.15,-0.67,0.6,0.5,0.03,L.trim);
+  bx(HB,0,0.12,0,1.02,0.66,1.42,L.pants); bx(HB,0,0.12,0.72,0.62,0.52,0.03,L.trim); bx(HB,0,0.12,-0.72,0.62,0.52,0.03,L.trim);
   const lean=F?0.08:0.3+spk*0.4+(e.charge>0.3?0.18:0);
   const U=MM(HB,M4.T(0,0.35,0),M4.RZ(-lean),M4.RX(F?0:Math.cos(ph)*0.07*k));
-  GL.draw(Jersey.mesh,MM(U,M4.T(0,0.82,0),M4.S(1.1,1.55,1.62)),WHITE,Jersey.tex(e.p,L.kit,L.abbr,e.p.id+'|'+L.kit.key+'|'+e.team),1);
-  bx(U,0,1.55,0,1.18,0.42,1.95,L.yoke||L.jersey); bx(U,0,1.78,0,0.95,0.12,1.5,L.yoke||L.jersey);
-  // head
-  bx(U,0.06,1.92,0,0.36,0.22,0.36,FACE);
-  bx(U,0.08,2.3,0,0.86,0.66,0.8,L.helm); bx(U,0.0,2.62,0,0.74,0.1,0.7,L.helm); bx(U,0.47,2.22,0,0.1,0.26,0.72,VISOR); bx(U,0.4,1.98,0,0.2,0.26,0.5,FACE); bx(U,0.12,2.18,0.42,0.34,0.32,0.06,shade(L.helm,0.8)); bx(U,0.12,2.18,-0.42,0.34,0.32,0.06,shade(L.helm,0.8));
+  GL.draw(Jersey.mesh,MM(U,M4.T(0,0.74,0),M4.S(1.04,1.74,1.58)),WHITE,Jersey.tex(e.p,L.kit,L.abbr,e.p.id+'|'+L.kit.key+'|'+e.team),1);
+  // shoulder pads under the jersey: wide and rounded
+  bx(U,0,1.5,0,1.22,0.56,2.02,L.yoke||L.jersey,GL.pill); bx(U,0.02,1.74,0,0.82,0.16,1.12,L.yoke||L.jersey);
+  // neck, face and helmet
+  const skin=skinOf(e.p);
+  bx(U,0.06,1.88,0,0.36,0.3,0.36,NECK,GL.pill); bx(U,0.14,2.12,0,0.56,0.62,0.52,skin,GL.ball); bx(U,0.38,2.0,0,0.14,0.2,0.34,skin,GL.pill);
+  bx(U,0.04,2.38,0,0.78,0.56,0.7,L.helm,GL.ball); bx(U,-0.05,2.5,0,0.6,0.36,0.56,L.helm,GL.ball); bx(U,0.32,2.3,0,0.18,0.14,0.64,L.helm);
+  bx(U,0.42,2.18,0,0.06,0.2,0.62,VISOR); bx(U,0.1,2.16,0.34,0.3,0.3,0.07,shade(L.helm,0.8)); bx(U,0.1,2.16,-0.34,0.3,0.3,0.07,shade(L.helm,0.8));
   if(F){ // fight pose: left grabs, right punches
     const pu=F.punch>0?Math.sin((1-F.punch/0.25)*Math.PI):0;
     arm(U,-1,1.35,0.25,L,false); arm(U,1,F.block>0?2.3:0.7+pu*0.95,F.block>0?2.4:2.1-pu*2.0,L,false);
@@ -1318,12 +1353,12 @@ function drawGoalie(g,L,st){ let B=MM(M4.T(g.x,0,g.z),M4.RY(g.ang),M4.S(1.1,1.1,
   const hy=bf?1.0:2.35; const U=MM(B,M4.T(0,hy,0),M4.RZ(-0.18));
   bx(U,0,0.0,0,1.25,0.6,1.75,L.pants);
   GL.draw(Jersey.mesh,MM(U,M4.T(0.05,0.95,0),M4.S(1.5,1.6,2.25)),WHITE,Jersey.tex(g.p,L.kit,L.abbr,g.p.id+'|g|'+L.kit.key+'|'+g.team),1);
-  bx(U,0.05,1.75,0,1.45,0.4,2.55,L.yoke||L.jersey);
+  bx(U,0.05,1.72,0,1.5,0.55,2.6,L.yoke||L.jersey,GL.pill);
   // blocker (right) and catcher (left)
   bx(U,0.75,0.75,1.25,0.32,0.95,0.75,pad); bx(U,0.77,0.75,1.25,0.34,0.3,0.77,L.trim);
-  bx(U,0.75,sv?1.85:0.95,-1.35,0.85,0.75,0.8,pad); bx(U,0.95,sv?1.85:0.95,-1.35,0.5,0.5,0.82,L.trim);
+  bx(U,0.75,sv?1.85:0.95,-1.35,0.9,0.8,0.85,pad,GL.pill); bx(U,0.95,sv?1.85:0.95,-1.35,0.5,0.5,0.82,L.trim,GL.pill);
   // mask
-  bx(U,0.1,2.25,0,0.95,0.95,0.9,L.helm); bx(U,0.6,2.2,0,0.08,0.7,0.7,[0.7,0.72,0.76,1]); bx(U,0.62,2.2,0,0.06,0.06,0.72,DARK); bx(U,0.62,2.36,0,0.06,0.06,0.72,DARK); bx(U,-0.1,2.0,0,0.7,0.25,0.95,shade(L.helm,0.8));
+  bx(U,0.1,2.22,0,0.86,0.92,0.8,L.helm,GL.ball); bx(U,0.55,2.2,0,0.12,0.7,0.66,[0.7,0.72,0.76,1],GL.pill); bx(U,0.62,2.2,0,0.06,0.06,0.72,DARK); bx(U,0.62,2.36,0,0.06,0.06,0.72,DARK); bx(U,-0.1,2.0,0,0.7,0.25,0.95,shade(L.helm,0.8));
   // stick
   bx(B,1.15,0.6,0.85,0.16,1.15,0.3,STICK); bx(B,1.3,0.1,0.3,0.3,0.16,1.6,STICK); bx(B,1.31,0.12,0.3,0.32,0.17,0.6,TAPE);
 }
@@ -1336,7 +1371,7 @@ function drawSeated(x,z,p,L,key,cheer,t){ const bob=cheer?Math.abs(Math.sin(t*10
   for(const s of [-1,1]){ bx(B,0.7,0.2,s*0.32,0.9,0.4,0.38,DARK); bx(B,0.55,0.95,s*0.32,0.44,1.3,0.44,L.socks); bx(B,0.55,1.2,s*0.32,0.46,0.12,0.46,L.trim); bx(B,0.1,1.85,s*0.32,1.1,0.5,0.55,L.pants); }
   bx(B,-0.3,2.0,0,0.9,0.6,1.25,L.pants);
   GL.draw(Jersey.mesh,MM(B,M4.T(-0.35,3.05,0),M4.S(1.0,1.5,1.55)),WHITE,Jersey.tex(p,L.kit,L.abbr,key),1);
-  bx(B,-0.35,3.75,0,1.1,0.4,1.85,L.yoke||L.jersey); bx(B,-0.25,4.35,0,0.85,0.66,0.8,L.helm); bx(B,0.17,4.28,0,0.1,0.26,0.7,VISOR);
+  bx(B,-0.35,3.72,0,1.12,0.52,1.9,L.yoke||L.jersey,GL.pill); bx(B,-0.25,4.38,0,0.86,0.72,0.8,L.helm,GL.ball); bx(B,0.17,4.28,0,0.1,0.26,0.7,VISOR);
   if(cheer){ for(const s of [-1,1]){ bx(B,-0.35,4.55,s*1.0,0.42,1.3,0.42,L.jersey); bx(B,-0.35,5.35,s*1.0,0.5,0.42,0.5,L.glove); } }
   else { for(const s of [-1,1]){ bx(B,0.2,2.55,s*0.95,1.0,0.4,0.42,L.jersey); bx(B,0.75,2.5,s*0.9,0.5,0.42,0.5,L.glove); } bx(B,0.95,2.0,0.55,0.15,4.0,0.15,STICK); bx(B,0.95,0.1,0.85,0.2,0.2,0.9,STICK); }
 }
@@ -1345,8 +1380,9 @@ function drawCoach(x,z,tie,cheer,t,gray){ const sw=Math.sin(t*0.35+x)*1.6; let B
   bx(B,0,3.9,0,0.85,2.0,1.35,SUIT); bx(B,0.43,4.35,0,0.05,0.9,0.42,SHIRT); bx(B,0.46,4.25,0,0.06,0.85,0.14,tie);
   if(cheer){ for(const s of [-1,1]){ bx(B,0,5.4,s*0.82,0.36,1.6,0.36,SUIT); bx(B,0,6.3,s*0.82,0.3,0.3,0.3,COACH_SKIN); } }
   else { for(const s of [-1,1]){ bx(B,0.15,3.85,s*0.8,0.36,1.7,0.36,SUIT); } bx(B,0.5,3.4,0,0.3,0.3,1.1,COACH_SKIN); }
-  bx(B,0,5.35,0,0.72,0.85,0.68,COACH_SKIN); bx(B,-0.05,5.82,0,0.78,0.22,0.74,gray?GRAYH:HAIR); bx(B,0.36,5.4,0,0.04,0.12,0.4,[0.25,0.18,0.15,1]); }
-function drawBenches(st){ const t=st.time; const onIce=new Set(st.sk.filter(e=>!e.boxed).map(e=>e.p)); const benchX=[[-46,-15],[15,46]];
+  bx(B,0,5.35,0,0.72,0.85,0.68,COACH_SKIN,GL.ball); bx(B,-0.05,5.82,0,0.78,0.22,0.74,gray?GRAYH:HAIR); bx(B,0.36,5.4,0,0.04,0.12,0.4,[0.25,0.18,0.15,1]); }
+function drawBenches(st){ BX_LO=true; try{ drawBenches0(st); } finally{ BX_LO=false; } }
+function drawBenches0(st){ const t=st.time; const onIce=new Set(st.sk.filter(e=>!e.boxed).map(e=>e.p)); const benchX=[[-46,-15],[15,46]];
   for(let ti=0;ti<2;ti++){ const T=st.T[ti], L=T._look; const inBox=new Set([...st.pen[ti].map(x=>x.p),...st.majors.filter(m=>m.team===ti).map(m=>m.p)]);
     const seen=new Set(); const list=[...T.lines.F.flat(),...T.lines.D.flat(),...T.lines.G.slice(1)].filter(p=>{ if(!p||seen.has(p)||onIce.has(p)||inBox.has(p)||st.gl[ti].p===p) return false; seen.add(p); return true; }).slice(0,11);
     const [x0,x1]=benchX[ti]; const cheer=(st.state==='goal'||st.state==='replay')&&st.lastGoalTeam===ti;
@@ -1410,7 +1446,9 @@ const KEY_ACTIONS=[['up','Skate up'],['down','Skate down'],['left','Skate left']
 function keyLabel(c){ if(!c) return '—'; const m={Space:'Space',Escape:'Esc',ShiftLeft:'L-Shift',ShiftRight:'R-Shift',ControlLeft:'L-Ctrl',ControlRight:'R-Ctrl',AltLeft:'L-Alt',AltRight:'R-Alt',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→',Enter:'Enter',Tab:'Tab',Backspace:'Bksp',Semicolon:';',Quote:"'",Comma:',',Period:'.',Slash:'/',BracketLeft:'[',BracketRight:']',Backslash:'\\',Minus:'-',Equal:'='}; if(m[c]) return m[c]; if(c.startsWith('Key')) return c.slice(3); if(c.startsWith('Digit')) return c.slice(5); if(c.startsWith('Numpad')) return 'Num'+c.slice(6); return c; }
 const Settings={ k:'retro-rink-settings', v:null,
   keys(){ const k=this.get().keys; const o={}; for(const a in DEFAULT_KEYS) o[a]=(k&&k[a])?k[a]:[...DEFAULT_KEYS[a]]; return o; },
-  get(){ if(!this.v){ this.v={pixel:3,sound:true,diff:'pro',periodLen:3,pens:true,fights:true,replays:true,iq:true,cam:'broadcast',keys:null}; try{ Object.assign(this.v,JSON.parse(localStorage.getItem(this.k)||'{}')); }catch(e){} } return this.v; },
+  get(){ if(!this.v){ this.v={pixel:'hd',pace:1.25,sound:true,diff:'pro',periodLen:3,pens:true,fights:true,replays:true,iq:true,cam:'broadcast',keys:null}; try{ Object.assign(this.v,JSON.parse(localStorage.getItem(this.k)||'{}')); }catch(e){}
+      // v2: smooth HD graphics and the faster pace became the default; earlier saves move over once
+      if(!this.v.v2){ this.v.v2=1; this.v.pixel='hd'; this.v.pace=1.25; try{ localStorage.setItem(this.k,JSON.stringify(this.v)); }catch(e){} } } return this.v; },
   set(p){ Object.assign(this.get(),p); try{ localStorage.setItem(this.k,JSON.stringify(this.v)); }catch(e){} } };
 
 // ================= DATA =================
@@ -1666,7 +1704,8 @@ const UI={ tab:'home', sel:null, trade:{team:null,give:[],get:[]},
       <div class="row" style="margin-top:12px"><button class="btn" data-a="keyreset">Reset to defaults</button></div></div></div>`,'solid'); },
   settings(){ const s=Settings.get(); const seg=(k,opts)=>`<div class="seg">${opts.map(([v,t])=>`<button class="btn sm ${s[k]==v?'on':''}" data-a="set" data-v="${k}:${v}">${t}</button>`).join('')}</div>`;
     show(`<div class="wrap col"><div class="row"><h2>Settings</h2><span class="spacer"></span><button class="btn" data-a="title">Back</button></div><div class="panel col">
-      <div class="opt"><span class="lbl">Pixel size</span>${seg('pixel',[[2,'Fine'],[3,'Retro'],[4,'Chunky']])}</div>
+      <div class="opt"><span class="lbl">Graphics</span>${seg('pixel',[['hd','HD (smooth)'],[2,'Retro fine'],[3,'Retro'],[4,'Chunky']])}</div>
+      <div class="opt"><span class="lbl">Game speed</span>${seg('pace',[[1,'Classic'],[1.25,'Fast'],[1.5,'Turbo']])}</div>
       <div class="opt"><span class="lbl">Sound</span>${seg('sound',[[true,'On'],[false,'Off']])}</div>
       <div class="opt"><span class="lbl">Quick game difficulty</span>${seg('diff',[['rookie','Rookie'],['pro','Pro'],['allstar','All-Star']])}</div>
       <div class="opt"><span class="lbl">Quick game period length</span>${seg('periodLen',[[2,'2 min'],[3,'3 min'],[4,'4 min'],[5,'5 min']])}</div>
