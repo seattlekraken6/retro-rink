@@ -575,11 +575,12 @@ const Game = {
     }
     for(let t=0;t<2;t++){ const x=this.mkSkater(t,'X'); x.boxed=true; x.bench=true; st.sk.push(x); }
     if(!Jersey.mesh) Jersey.init(); Jersey.reset();
+    st.rival=!st.demo&&isRival(o.teams[0],o.teams[1]); st.rivXF={}; st.rivList=[]; if(st.rival) for(let t=0;t<2;t++) for(const r of rivalPicks(o.teams[t])){ st.rivXF[r.p.id]=r.k; st.rivList.push({...r,team:t}); }
     this.st=st; st.on=st.sk.filter(e=>!e.boxed); this.assignLines(0,true); this.assignLines(1,true);
     if(st.userTeam>=0) st.user=st.sk.find(e=>e.team===st.userTeam&&e.slot==='C');
     this.setupFaceoff(0,0);
     $('#hud').hidden=st.demo; $('#overlay').hidden=true; $('#keys').hidden=!this.hints||st.demo;
-    if(!st.demo){ $('#keys').innerHTML=keysHTML(); this.msg('GET READY','Win the draw: tap Pass when the puck drops',1.6); SFX.crowd(true); if(o.outdoor) SFX.wind(true); }
+    if(!st.demo){ $('#keys').innerHTML=keysHTML(); if(st.rival) this.msg('🔥 RIVALRY','Rivalry X-Factors: '+st.rivList.map(r=>r.p.name+' ('+XF_DEF[r.k].n+')').join(', '),3.4); else this.msg('GET READY','Win the draw: tap Pass when the puck drops',1.6); SFX.crowd(true); if(o.outdoor) SFX.wind(true); }
     this.last=performance.now(); this.acc=0;
     const loop=ts=>{ this.raf=requestAnimationFrame(loop); this.frame(ts); }; this.raf=requestAnimationFrame(loop);
     return true;
@@ -1295,7 +1296,13 @@ function earnXF(p,before){ if(!p||!(p.ov>before)) return null; p.xf=p.xf||[]; co
   const G=p.pos==='G'; const opts=Object.keys(XF_DEF).filter(k=>(XF_DEF[k].c==='Goalie')===G&&!p.xf.includes(k));
   if(!opts.length) return null; const sc=k=>(G?50:xfFit(p,k))+Math.random()*5; const k=opts.reduce((a,b)=>sc(b)>sc(a)?b:a);
   p.xf.push(k); return k; }
-const hasX=(e,k)=>!!(e&&e.p&&e.p.xf&&e.p.xf.includes(k));
+const hasX=(e,k)=>!!(e&&e.p&&((e.p.xf&&e.p.xf.includes(k))||(Game.st&&Game.st.rivXF&&Game.st.rivXF[e.p.id]===k)));
+// Rivalry games: each team's biggest rival. The two best players on each side get an extra X-Factor for the game.
+const RIVAL_PAIRS=[['BOS','MTL'],['TOR','OTT'],['FLA','TBL'],['NYR','NYI'],['PIT','PHI'],['WSH','CAR'],['NJD','BUF'],['DET','CBJ'],['EDM','CGY'],['CHI','STL'],['ANA','LAK'],['SEA','VAN'],['COL','UTA'],['DAL','MIN'],['SJS','VGK'],['NSH','WPG']];
+const rivalAb=ab=>{ for(const [a,b] of RIVAL_PAIRS){ if(a===ab) return b; if(b===ab) return a; } return null; };
+const isRival=(A,B)=>!!(A&&B&&rivalAb(A.abbr)===B.abbr);
+function rivalPicks(team){ const seen=new Set(), pool=[]; for(const p of [...team.lines.F.flat(),...team.lines.D.flat(),team.lines.G[0]]){ if(p&&!seen.has(p.id)){ seen.add(p.id); pool.push(p); } }
+  return pool.sort((a,b)=>b.ov-a.ov).slice(0,2).map(p=>{ const G=p.pos==='G'; const opts=Object.keys(XF_DEF).filter(k=>(XF_DEF[k].c==='Goalie')===G&&!(p.xf||[]).includes(k)); if(!opts.length) return null; const k=G?opts[p.id%opts.length]:opts.reduce((a,b)=>xfFit(p,b)>xfFit(p,a)?b:a); return {p,k}; }).filter(Boolean); }
 function xfChips(p,small){ if(!p.xf||!p.xf.length) return ''; return `<span class="xfc${small?' sm':''}">${p.xf.map(k=>`<span title="${esc(XF_DEF[k].d)}">⚡${esc(XF_DEF[k].n)}</span>`).join('')}</span>`; }
 
 
@@ -1457,7 +1464,7 @@ function drawGoalie(g,L,st){ let B=MM(M4.T(g.x,0,g.z),M4.RY(g.ang),M4.S(1.1,1.1,
   // stick
   bx(B,1.15,0.6,0.85,0.16,1.15,0.3,STICK); bx(B,1.3,0.1,0.3,0.3,0.16,1.6,STICK); bx(B,1.31,0.12,0.3,0.32,0.17,0.6,TAPE);
 }
-function drawXFMark(e,t){ if(!e.p.xf||!e.p.xf.length) return; const on=e.xfOn>0; const y=(on?8.6:8.0)+Math.sin(t*3+e.x)*0.15; const s=on?0.7:0.45;
+function drawXFMark(e,t){ if((!e.p.xf||!e.p.xf.length)&&!(Game.st&&Game.st.rivXF&&Game.st.rivXF[e.p.id])) return; const on=e.xfOn>0; const y=(on?8.6:8.0)+Math.sin(t*3+e.x)*0.15; const s=on?0.7:0.45;
   GL.cubeAt(MM(M4.T(e.x,y,e.z),M4.RY(t*2),M4.RZ(Math.PI/4),M4.S(s,s,s*0.4)),on?XFC:[0.95,0.7,0.2,0.9]); }
 function drawGloves(st){ if(!st.fight) return; for(const gv of st.fight.gloves){ bx(M4.T(gv.x,0,gv.z),0,0.18,0,0.55,0.36,0.5,gv.c); bx(M4.T(gv.x+0.9,0,gv.z+0.5),0,0.18,0,0.55,0.36,0.5,gv.c); } }
 // ================= BENCHES, COACHES, PENALTY BOX =================
@@ -1905,7 +1912,7 @@ const UI={ tab:'home', sel:null, trade:{team:null,give:[],get:[]},
       <div id="tabc">${this['t_'+this.tab]()}</div></div>`,'solid'); },
   t_home(){ const u=L.user; let main='';
     if(L.phase==='regular'){ const ug=userGameToday(); const [g]=ug; const home=g[1]===u, opp=home?g[2]:g[1], S=standings(), o=S[opp], O=L.teams[opp];
-      const od=L.day===L.outdoorDay; main=`<div class="panel col"${od?' style="border-color:#9fd3ff;background:linear-gradient(180deg,#14284d,#16223a)"':''}>${od?'<span class="disp amber" style="font-size:18px">❄ Outdoor Classic tonight</span>':''}<span class="lbl">Game ${L.day+1} of ${L.opts.games}${L.day>=Math.floor(L.opts.games*0.75)?' · trade deadline passed':''}</span><div class="vs">${tchip(u,1)}<span class="disp">${home?'VS':'@'}</span>${tchip(opp,1)}<div><div class="disp" style="font-size:16px">${esc(O.city)}</div><div class="muted">${o.w}-${o.l}-${o.otl} · ${teamOvr(opp)} OVR · ${home?'Home':'Away'}</div></div></div>
+      const od=L.day===L.outdoorDay; main=`<div class="panel col"${od?' style="border-color:#9fd3ff;background:linear-gradient(180deg,#14284d,#16223a)"':''}>${od?'<span class="disp amber" style="font-size:18px">❄ Outdoor Classic tonight</span>':''}${isRival(L.teams[u],O)?'<span class="disp" style="font-size:18px;color:#ff7a4a">🔥 Rivalry game · stars get an extra X-Factor</span>':''}<span class="lbl">Game ${L.day+1} of ${L.opts.games}${L.day>=Math.floor(L.opts.games*0.75)?' · trade deadline passed':''}</span><div class="vs">${tchip(u,1)}<span class="disp">${home?'VS':'@'}</span>${tchip(opp,1)}<div><div class="disp" style="font-size:16px">${esc(O.city)}</div><div class="muted">${o.w}-${o.l}-${o.otl} · ${teamOvr(opp)} OVR · ${home?'Home':'Away'}</div></div></div>
         <div class="row"><button class="btn red big" data-a="play">Play game</button><button class="btn" data-a="sim">Sim game</button><button class="btn" data-a="sim5">Sim 5</button><button class="btn" data-a="simall">Sim to playoffs</button></div>
         <div class="bar" title="Season progress"><i style="width:${L.day/L.opts.games*100}%;background:var(--blue)"></i></div></div>`; }
     else if(L.phase==='playoffs') main=this.poPanel();
